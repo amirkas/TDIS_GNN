@@ -1,0 +1,9 @@
+*pycache*
+runs/
+results/
+output/
+data/
+dataset.csv/
+*.pth
+slurm*
+*.sh
