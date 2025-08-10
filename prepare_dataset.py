@@ -88,13 +88,14 @@ class TdisDataset(Dataset):
         for p in processes:
             p.join()
 
-
     def len(self):
         return len(self.processed_file_names)
 
     def get(self, idx):
         data = torch.load(os.path.join(self.processed_dir, f'event_{idx + 1}.pt'), weights_only=False)
         return data
+
+
 
 def generate_dataset(save_dir : str = "data") -> None:
 

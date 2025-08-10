@@ -4,6 +4,10 @@ results/
 output/
 data/
 dataset.csv/
+predictions/
+*results/
+runs*/
+*logs/
 *.pth
 slurm*
 *.sh

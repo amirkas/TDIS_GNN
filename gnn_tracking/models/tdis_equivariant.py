@@ -9,7 +9,7 @@ from torch_geometric.utils import to_dense_adj, dense_to_sparse, to_dense_batch
 
 from gnn_tracking.attention.equivariant_gat import EquivariantGAT
 from gnn_tracking.conv.subgraph_conv import SubgraphGRNN
-from gnn_tracking.activation.track_segmentation import TrackSegmentation
+from gnn_tracking.activation.track_segmentation import HardEdgeRemover
 
 if typing.TYPE_CHECKING:
     from typing import overload
@@ -91,6 +91,7 @@ class TdisEquivGNN(torch.nn.Module):
             edge_index : Tensor,
             sigmoid : bool = True,
             batch : OptTensor = None,
+            training : bool = False,
             max_num_nodes : Optional[int] = None,
             batch_size : Optional[int] = None,
             ):
@@ -104,7 +105,7 @@ class TdisEquivGNN(torch.nn.Module):
             batch_size=batch_size
         )
         # x_dense, node_mask = to_dense_batch(z, batch, batch_size=batch_size)
-        segmented_adj = TrackSegmentation.apply(dense_adj)
+        segmented_adj = HardEdgeRemover.apply(dense_adj)
 
         if segmented_adj.dim() > 2:
             out = segmented_adj[:,edge_index[0], edge_index[1]].view(-1)

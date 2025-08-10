@@ -143,13 +143,13 @@ def create_data_graph(
 
     event_hits = event_hits.copy()
 
-    event_hits.drop(columns=[
-        'track_number',
-        'evtid',
-        'hit_id'
-        ],
-        inplace=True
-    )
+    # event_hits.drop(columns=[
+    #     'track_number',
+    #     'evtid',
+    #     'hit_id'
+    #     ],
+    #     inplace=True
+    # )
 
     if tdc_cut:
 
@@ -169,6 +169,7 @@ def create_data_graph(
     for i, row in event_hits.iterrows():
 
         row_dict = row.to_dict()
+        track_num = row_dict['track_number']
         tdc = row_dict['tdc']
         ring, pad, plane = row_dict['ring'], row_dict['pad'], row_dict['plane']
         x, y, z = geo.x.loc[i], geo.y.loc[i], geo.z.loc[i]
@@ -178,6 +179,7 @@ def create_data_graph(
         pos_cylindrical = [r, phi, z]
         
         feature_dict = {}
+        feature_dict['track_number'] = track_num
         feature_dict['tdc'] = tdc
         feature_dict['ring'] = ring
         feature_dict['pad'] = pad 

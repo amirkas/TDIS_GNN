@@ -1,15 +1,16 @@
 import typing
 import copy
-from typing import Optional, Union, Sequence
+from typing import Optional, Union, Sequence, Literal
 
 import torch
 from torch_geometric.nn import InnerProductDecoder
 from torch_geometric.typing import OptTensor, Tensor
+from torch_geometric.nn.norm import LayerNorm
 from torch_geometric.utils import to_dense_adj, dense_to_sparse, to_dense_batch
 
 from gnn_tracking.attention.equivariant_gat import EquivariantGAT
 from gnn_tracking.conv.subgraph_conv import SubgraphGRNN
-from gnn_tracking.activation.track_segmentation import TrackSegmentation
+from gnn_tracking.activation.track_segmentation import GumbelEdgeRemover
 
 if typing.TYPE_CHECKING:
     from typing import overload
@@ -27,6 +28,7 @@ class TdisGRNN(torch.nn.Module):
             num_iters : int = 1,
             hidden_state_mlp_dims : Optional[Union[int, torch.Tensor, Sequence[int]]] = None,
             attention_heads : int = 1,
+            add_self_loops : bool = True,
             dropout : float = 0.05,
             bias: bool = True,
             residual: bool = False,
@@ -46,8 +48,9 @@ class TdisGRNN(torch.nn.Module):
             out_state_dim,
             equivariant_edge_dim,
             hidden_state_mlp_dims=hidden_state_mlp_dims,
-            negative_slope=0.5,
+            negative_slope=0.2,
             heads=attention_heads,
+            add_self_loops=add_self_loops,
             dropout=dropout,
             bias=bias,
             residual=residual
@@ -60,7 +63,8 @@ class TdisGRNN(torch.nn.Module):
                 equivariant_edge_dim,
                 hidden_state_mlp_dims=hidden_state_mlp_dims,
                 heads=attention_heads,
-                negative_slope=0.5,
+                add_self_loops=add_self_loops,
+                negative_slope=0.2,
                 dropout=dropout,
                 bias=bias,
                 residual=residual
@@ -86,6 +90,8 @@ class TdisGRNN(torch.nn.Module):
             )
             self.grnn_layers.append(curr_grnn)
 
+        self.layer_norm = LayerNorm(out_state_dim, mode='node')
+        self.segmentation = GumbelEdgeRemover()
 
         self.edge_classifier = InnerProductDecoder()
 
@@ -115,13 +121,23 @@ class TdisGRNN(torch.nn.Module):
             self,
             z : Tensor,
             edge_index : Tensor,
-            sigmoid : bool = True,
+            segment_to_tracks : bool = True, 
+            output_type : Literal['probs', 'logits'] = 'probs',
             batch : OptTensor = None,
+            as_one_hot : bool = False,
+            temperature : Union[float, int] = 1,
+            # topk : Optional[Union[Literal['all', 'one'], int]] = 'one',
             max_num_nodes : Optional[int] = None,
             batch_size : Optional[int] = None,
             ):
-        
-        z_prime = self.edge_classifier(z, edge_index, sigmoid=sigmoid)
+        z = self.layer_norm(z)
+        z_prime = self.edge_classifier(z, edge_index, sigmoid=False)
+
+        if not segment_to_tracks:
+            if output_type == 'probs':
+                return torch.sigmoid(z_prime)
+            return z_prime
+
         dense_adj = to_dense_adj(
             edge_index,
             edge_attr=z_prime,
@@ -129,21 +145,28 @@ class TdisGRNN(torch.nn.Module):
             max_num_nodes=max_num_nodes,
             batch_size=batch_size
         )
+        as_probs = output_type == 'probs'
+
+
         # x_dense, node_mask = to_dense_batch(z, batch, batch_size=batch_size)
-        segmented_adj = TrackSegmentation.apply(dense_adj)
+        segmented_adj = self.segmentation(dense_adj, tau=temperature, hard=as_one_hot, as_probs=as_probs)
+        assert isinstance(segmented_adj, Tensor)
 
-        if batch is not None:
 
-            batch_idx = batch[edge_index[0]]  # Which graph each edge belongs to
-            # Get local indices by subtracting the min index in each batch:
-            local_src = edge_index[0] - (batch_idx * segmented_adj.size(1))
-            local_tgt = edge_index[1] - (batch_idx * segmented_adj.size(1))
+        # if batch is not None:
 
-            # Pull out weights:
-            out = segmented_adj[:,batch_idx, local_src, local_tgt]
+        #     batch_idx = batch[edge_index[0]]  # Which graph each edge belongs to
+        #     # Get local indices by subtracting the min index in each batch:
+        #     local_src = edge_index[0] - (batch_idx * segmented_adj.size(1))
+        #     local_tgt = edge_index[1] - (batch_idx * segmented_adj.size(1))
 
-        else:
-            out = segmented_adj[:,edge_index[0], edge_index[1]].view(-1)
+        #     # Pull out weights:
+        #     out = segmented_adj[:,batch_idx, local_src, local_tgt]
+
+        # else:
+        out = segmented_adj[:,edge_index[0], edge_index[1]].view(-1)
+
+        
         # _, out = dense_to_sparse(segmented_adj, node_mask)
         # out = segmented_adj[edge_index[0], edge_index[1]]
         return out

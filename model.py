@@ -1,4 +1,5 @@
 import os
+import math
 import os.path as osp
 
 import torch
@@ -17,6 +18,7 @@ from torch_geometric.utils import (
     negative_sampling
 )
 from torch_geometric.transforms import GCNNorm
+from torchinfo import summary
 
 from typing import Optional, Dict, Any, Sequence, Union
 
@@ -40,13 +42,17 @@ RESULTS_TRIAL_PREFIX = "run"
 #             return trial_dir
 #         i += 1
 
-def curr_run_dir():
+def model_log_dir(model : torch.nn.Module):
+
+    return os.path.join(RESULTS_ROOT, f"{model.__class__.__name__}")
+
+def curr_run_dir(model : torch.nn.Module):
 
     i = 1
     while True:
-        trial_dir = os.path.join(RESULTS_ROOT, f"{RESULTS_TRIAL_PREFIX}_{i}")
+        trial_dir = os.path.join(RESULTS_ROOT, f"{model.__class__.__name__}", f"{RESULTS_TRIAL_PREFIX}_{i}")
         if not os.path.exists(trial_dir):
-            return os.path.join(RESULTS_ROOT, f"{RESULTS_TRIAL_PREFIX}_{i}")
+            return os.path.join(RESULTS_ROOT, f"{model.__class__.__name__}", f"{RESULTS_TRIAL_PREFIX}_{i}")
         i += 1
 
 def plot_loss(train_loss_lst, valid_loss_lst=None, model_params : Optional[Dict[str, Any]] = None):
@@ -59,7 +65,6 @@ def plot_loss(train_loss_lst, valid_loss_lst=None, model_params : Optional[Dict[
     if model_params is not None:
 
         title += f'\n{',\n'.join([str(k) + '=' + str(v) for k, v in model_params.items()])}'
-
 
     steps = np.arange(1, len(train_loss_lst) + 1)
 
@@ -106,6 +111,44 @@ def get_roc_fig(
     return fig
     # plt.savefig(filepath)
     # plt.close()
+    
+
+def log_max_edge_probabilities(probabilities, edge_index, writer, step, direction='out'):
+    """
+    probabilities: 1D tensor of size [num_edges]
+    edge_index: [2, num_edges] tensor
+    writer: TensorBoard SummaryWriter
+    step: int
+    direction: 'out' for per-source node, 'in' for per-target node
+    """
+    if direction == 'out':
+        node_ids = edge_index[0]  # source nodes
+    elif direction == 'in':
+        node_ids = edge_index[1]  # target nodes
+    else:
+        raise ValueError("direction must be 'out' or 'in'")
+
+    num_nodes = int(node_ids.max()) + 1
+    max_probs = torch.full((num_nodes,), float('-inf'), device=probabilities.device)
+
+    # Reduce using max per node
+    max_probs.scatter_reduce_(
+        dim=0,
+        index=node_ids,
+        src=probabilities,
+        reduce='amax',
+        include_self=True
+    )
+
+    # Replace -inf for isolated nodes with 0
+    max_probs[max_probs == float('-inf')] = 0
+
+    # Log statistics
+    writer.add_scalar(f'max_edge_prob/{direction}_mean', max_probs.mean().item(), step)
+    writer.add_scalar(f'max_edge_prob/{direction}_min', max_probs.min().item(), step)
+    writer.add_scalar(f'max_edge_prob/{direction}_max', max_probs.max().item(), step)
+
+    return max_probs
 
 def T_scaling(logits, temperature):
   return torch.div(logits, temperature)
@@ -113,20 +156,26 @@ def T_scaling(logits, temperature):
 
 def run_model():
 
-    LOG_GRAD_NORMS = True
+    LOG_GRAD_NORMS = False
 
     LOAD_MODEL = False
     TRAIN_MODEL = True
     SAVE_MODEL = True
-    MODEL_STATE_PATH = "/global/cfs/cdirs/m3763/amir/workspace/GNN/TDIS/gnn/model_2_state.pth"
+    MODEL_STATE_PATH = "/global/cfs/cdirs/m3763/amir/workspace/GNN/TDIS/gnn/model_3_state.pth"
 
-    NUM_EPOCHS = 6
-    BATCH_SIZE = 5
+    NUM_EPOCHS = 100
+    BATCH_SIZE = 2
 
     output_example_graph = True
     output_example_heatmap = True
-    output_example_path = "/global/cfs/cdirs/m3763/amir/workspace/GNN/TDIS/gnn/output/example_5.pdf"
-    output_example_heatmap_path = "/global/cfs/cdirs/m3763/amir/workspace/GNN/TDIS/gnn/output/example_heatmap_5.pdf"
+    output_example_overlapping_nodes = True
+    print_degree_list = True
+    print_max_degree = True
+    output_example_path = "/global/cfs/cdirs/m3763/amir/workspace/GNN/TDIS/gnn/output/example_9.pdf"
+    output_example_true_path = "/global/cfs/cdirs/m3763/amir/workspace/GNN/TDIS/gnn/output/example_true_9.pdf"
+    output_example_pred_path = "/global/cfs/cdirs/m3763/amir/workspace/GNN/TDIS/gnn/output/example_pred_9.pdf"
+    output_example_heatmap_path = "/global/cfs/cdirs/m3763/amir/workspace/GNN/TDIS/gnn/output/example_heatmap_9.pdf"
+    output_example_overlapping_nodes_path = "/global/cfs/cdirs/m3763/amir/workspace/GNN/TDIS/gnn/output/example_overlap_9.pdf"
     example_threshold = 0.5
     example_plane = 5
 
@@ -155,19 +204,34 @@ def run_model():
         'equivariant_edge_dim' : 3,
         'num_subgraphs' : 21,
         'num_iters' : 1,
-        'hidden_state_mlp_dims' : torch.Tensor([16, 64, 128]),
+        'attention_heads' : 3,
+        'hidden_state_mlp_dims' : torch.Tensor([16, 16, 32]),
         'residual' : True,
         'bias' : False
     }
 
     optimizer_hparams = {
-        'lr' : 1e-3,
-        'weight_decay' : 1e-4,
+        'lr' : 1e-4,
+        'weight_decay' : 1e-6,
         'eps' : 1e-8,
     }
+
+    temp_r = 5e-5
+    tau_global_steps_for_update = 1500
+
+    start_tau = 5
+    tau_epochs_before_update = 15
+    tau_growth_factor = 0.98
     
-    # model = TdisEquivGNN(**model_hparams)
-    model = TdisGRNN(**model_hparams)
+    # model = TdisEquivGNN(**model_hparams).cuda()
+    model = TdisGRNN(**model_hparams).cuda()
+
+    curr_run_log_dir = curr_run_dir(model)
+
+    run_writer = SummaryWriter(log_dir=curr_run_log_dir)
+    
+    run_writer.add_text('ModelConfig', str(summary(model)))
+    run_writer.add_text('SoftmaxTemp', f"Start temperature: {start_tau}\nTemperature Growth Factor: {tau_growth_factor}\nEpochs before temp update: {tau_epochs_before_update}")
 
     num_no_grad = 0
     num_params = 0
@@ -181,8 +245,19 @@ def run_model():
     if LOAD_MODEL and os.path.exists(MODEL_STATE_PATH):
         model.load_state_dict(torch.load(MODEL_STATE_PATH, weights_only=True))
 
-    optimizer = optimizer = torch.optim.AdamW(model.parameters(), betas=(0.9, 0.999), **optimizer_hparams)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, 'min', patience=1, threshold=5e-3)
+    # optimizer = torch.optim.AdamW(model.parameters(), betas=(0.9, 0.999), **optimizer_hparams)
+    optimizer = torch.optim.SGD(model.parameters(), lr=1e-3, momentum=0.8)
+
+    run_writer.add_text('Optimizer', str(optimizer))
+
+    scheduler_dict = {
+        'mode' : 'min',
+        'patience' : 10,
+        'threshold' : 1e-4
+    }
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, **scheduler_dict)
+
+    run_writer.add_text('Scheduler', f"{scheduler.__class__.__name__}: " + str(scheduler_dict))
 
     criterion = torch.nn.functional.binary_cross_entropy_with_logits
 
@@ -202,14 +277,14 @@ def run_model():
             batch_size=BATCH_SIZE,
             follow_batch=['x', 'pos', 'edge_index', 'edge_label_index']
         )
-    POS_WEIGHT_FACTOR = 0.5
+    POS_WEIGHT_FACTOR = 0.3
     num_pos_edges = 0
     num_neg_edges = 0
     for d in dataset:
         num_pos_edges += torch.nonzero(d.edge_labels).sum()
         num_neg_edges += torch.nonzero(d.edge_labels == 0).sum()
 
-    pos_weight = torch.Tensor(num_neg_edges / num_pos_edges)
+    pos_weight = torch.Tensor(POS_WEIGHT_FACTOR * num_neg_edges / num_pos_edges)
 
     train_hparams = {
         'num_epochs' : NUM_EPOCHS,
@@ -227,67 +302,77 @@ def run_model():
 
     # gcn_norm = GCNNorm(add_self_loops=False)
 
-    curr_run_log_dir = curr_run_dir()
-    writer = SummaryWriter(log_dir=curr_run_log_dir)
 
-    writer.add_hparams(hparam_dict=hparam_dict, metric_dict={'loss' : 1}, run_name='model')
+    run_writer.add_hparams(hparam_dict=hparam_dict, metric_dict={'loss' : 1}, run_name='model')
 
     train_step = 0
     valid_step = 0
 
-    logits_list = []
     valid_truth_labels = None
+
 
     if TRAIN_MODEL:
 
+        # train_phase_two_step = 0
+        # tau = start_tau * max(0.5, math.exp(-temp_r * train_phase_two_step))
+
         for epoch in range(1, NUM_EPOCHS + 1):
 
-            train_pred_labels = []
-            train_truth_labels = []
 
             model.train()
             for data in train_loader:
 
                 optimizer.zero_grad()
+
+                # if train_phase_two_step % tau_global_steps_for_update == 0:
+                #     tau = start_tau * max(0.5, math.exp(-temp_r * train_phase_two_step))
+                
+
                 # data = gcn_norm(data)
                 
-                initial_nodes = torch.argwhere(data.pos_ring == 0).view(-1)
+                initial_nodes = torch.argwhere(data.pos_ring == 0).view(-1).cuda()
 
-                x = data.x.float()
+                x = data.x.float().cuda()
                 x.requires_grad_()
 
-                edge_index = data.edge_index
+                edge_index = data.edge_index.cuda()
 
-                position = data.pos_euclidian.float()
+                position = data.pos_euclidian.float().cuda()
 
-                edge_attr = data.edge_attr
+                edge_attr = data.edge_attr.cuda()
                 edge_attr.requires_grad_()
 
-                edge_labels = data.edge_labels
+                edge_labels = data.edge_labels.cuda()
+
+                
 
                 if isinstance(model, TdisGRNN):
                     z = model(x, edge_index, position, initial_nodes, edge_attr=edge_attr)
                 elif isinstance(model, TdisEquivGNN):
-                    z = model(x, edge_index, position, edge_attr=edge_attr)
-                    
+                    z = model(x, edge_index, position, edge_attr=edge_attr)                    
                 else:
                     raise ValueError
-                out = model.decoder(z, edge_index, sigmoid=False)
-                # print(out.sum())
+                
+                if epoch < NUM_EPOCHS // 2:
+                    out = model.decoder(z, edge_index, temperature=tau, segment_to_tracks=False, output_type='logits', as_one_hot=False)
+                else:
+                    out = model.decoder(z, edge_index, temperature=tau, segment_to_tracks=True, output_type='logits', as_one_hot=False)
+                    train_phase_two_step += 1
 
-                out_with_probs = model.decoder(z, edge_index, sigmoid=True)
+                run_writer.add_scalar('Output/sum', out.sum().item(), train_step)
 
-                train_pred_labels.append(out_with_probs.detach())
-                train_truth_labels.append(edge_labels)
+                out_with_probs = model.decoder(z, edge_index, temperature=1, output_type='probs', as_one_hot=False)
+
+                max_probs_out = log_max_edge_probabilities(out_with_probs, edge_index, run_writer, train_step, direction='out')
+                max_probs_in = log_max_edge_probabilities(out_with_probs, edge_index, run_writer, train_step, direction='in')
+
 
                 if pos_weight is not None:
                     loss = criterion(out, edge_labels, pos_weight=pos_weight)
                 else:
                     loss = criterion(out, edge_labels)
 
-                loss_value = loss.item()
-
-                writer.add_scalar('Loss/train', loss_value, train_step)
+                run_writer.add_scalar('Loss/train_per_sample', loss.item(), train_step)
 
                 train_step += 1
                 loss.backward()
@@ -295,40 +380,32 @@ def run_model():
                 if LOG_GRAD_NORMS:
                     for name, param in model.named_parameters():
                         if param.grad is not None:
-                            writer.add_scalar(f"grad_norm/{name}", param.grad.norm(), train_step)
+                            run_writer.add_scalar(f"grad_norm/{name}", param.grad.norm(), train_step)
 
                 optimizer.step()
 
-            train_pred_labels = torch.cat(train_pred_labels, dim=0)
-            train_truth_labels = torch.cat(train_truth_labels, dim=0)
-
-            train_fpr, train_tpr, _ = roc_curve(train_truth_labels, train_pred_labels)
-
-            roc_fig = get_roc_fig(train_fpr=train_fpr, train_tpr=train_tpr)
-            writer.add_figure("ROC/train", roc_fig, epoch, close=True)
-
-            writer.add_pr_curve('PR/train', train_truth_labels, train_pred_labels)
-            
+            train_pred_labels = []
+            train_truth_labels = []
 
             valid_pred_labels = []
             valid_truth_labels = []
 
             model.eval()
-            for data in validation_loader:
+            for data in train_loader:
 
                 # data = gcn_norm(data)
                 
-                initial_nodes = torch.argwhere(data.pos_ring == 0).view(-1)
+                initial_nodes = torch.argwhere(data.pos_ring == 0).view(-1).cuda()
 
-                x = data.x.float()
+                x = data.x.float().cuda()
 
-                edge_index = data.edge_index
+                edge_index = data.edge_index.cuda()
 
-                position = data.pos_euclidian.float()
+                position = data.pos_euclidian.float().cuda()
 
-                edge_attr = data.edge_attr
+                edge_attr = data.edge_attr.cuda()
 
-                edge_labels = data.edge_labels
+                edge_labels = data.edge_labels.cuda()
 
                 if isinstance(model, TdisGRNN):
                     z = model(x, edge_index, position, initial_nodes, edge_attr=edge_attr)
@@ -336,20 +413,66 @@ def run_model():
                     z = model(x, edge_index, position, edge_attr=edge_attr)
                 else:
                     raise ValueError
-                out = model.decoder(z, edge_index, sigmoid=False)
-                out_with_probs = model.decoder(z, edge_index, sigmoid=True)
+                out = model.decoder(z, edge_index, temperature=tau, output_type='logits', as_one_hot=False)
+                out_with_probs = model.decoder(z, edge_index, temperature=1, output_type='probs', as_one_hot=False)
 
-                if epoch == NUM_EPOCHS:
-                    with torch.no_grad():
-                        logits_list.append(out)
 
-                valid_pred_labels.append(out_with_probs.detach())
-                valid_truth_labels.append(edge_labels)
+                train_pred_labels.append(out_with_probs.detach().cpu())
+                train_truth_labels.append(edge_labels.detach().cpu())
+
+                valid_step += 1
+
+            train_pred_labels = torch.cat(train_pred_labels, dim=0)
+            train_truth_labels = torch.cat(train_truth_labels, dim=0)
+
+            if pos_weight is not None:
+                train_loss = criterion(train_pred_labels, train_truth_labels, pos_weight=pos_weight)
+            else:
+                train_loss = criterion(train_pred_labels, train_truth_labels)
+
+            run_writer.add_scalar('Loss/train', train_loss.item(), epoch)
+
+            train_fpr, train_tpr, _ = roc_curve(train_truth_labels, train_pred_labels)
+
+            roc_fig = get_roc_fig(train_fpr=train_fpr, train_tpr=train_tpr)
+            run_writer.add_figure("ROC/train", roc_fig, epoch, close=True)
+
+            run_writer.add_pr_curve('PR/train', train_truth_labels, train_pred_labels)
+
+            for data in validation_loader:
+
+                # data = gcn_norm(data)
+                
+                initial_nodes = torch.argwhere(data.pos_ring == 0).view(-1).cuda()
+
+                x = data.x.float().cuda()
+
+                edge_index = data.edge_index.cuda()
+
+                position = data.pos_euclidian.float().cuda()
+
+                edge_attr = data.edge_attr.cuda()
+
+                edge_labels = data.edge_labels.cuda()
+
+                if isinstance(model, TdisGRNN):
+                    z = model(x, edge_index, position, initial_nodes, edge_attr=edge_attr)
+                elif isinstance(model, TdisEquivGNN):
+                    z = model(x, edge_index, position, edge_attr=edge_attr)
+                else:
+                    raise ValueError
+                out = model.decoder(z, edge_index, temperature=tau, output_type='logits', as_one_hot=False)
+                out_with_probs = model.decoder(z, edge_index, temperature=1, output_type='probs', as_one_hot=False)
+
+
+                valid_pred_labels.append(out_with_probs.detach().cpu())
+                valid_truth_labels.append(edge_labels.detach().cpu())
 
                 valid_step += 1
 
             valid_pred_labels = torch.cat(valid_pred_labels, dim=0)
             valid_truth_labels = torch.cat(valid_truth_labels, dim=0)
+
 
             if pos_weight is not None:
                 validation_loss = criterion(valid_pred_labels, valid_truth_labels, pos_weight=pos_weight)
@@ -358,14 +481,14 @@ def run_model():
 
             valid_loss_value = validation_loss.item()
 
-            writer.add_scalar('Loss/valid', valid_loss_value, epoch)
+            run_writer.add_scalar('Loss/valid', valid_loss_value, epoch)
 
-            valid_fpr, valid_tpr, _ = roc_curve(train_truth_labels, train_pred_labels)
+            valid_fpr, valid_tpr, _ = roc_curve(valid_truth_labels, valid_pred_labels)
 
             roc_fig = get_roc_fig(valid_fpr=valid_fpr, valid_tpr=valid_tpr)
-            writer.add_figure("ROC/valid", roc_fig, epoch)
+            run_writer.add_figure("ROC/valid", roc_fig, epoch)
 
-            writer.add_pr_curve('PR/valid', valid_truth_labels, valid_pred_labels)
+            run_writer.add_pr_curve('PR/valid', valid_truth_labels, valid_pred_labels)
 
             all_roc_fig = get_roc_fig(
                 train_fpr=train_fpr,
@@ -373,12 +496,16 @@ def run_model():
                 valid_fpr=valid_fpr,
                 valid_tpr=valid_tpr
             )
-            writer.add_figure("ROC/all", all_roc_fig, epoch)
+            run_writer.add_figure("ROC/all", all_roc_fig, epoch)
 
             scheduler.step(validation_loss) 
         
             lr = optimizer.param_groups[0]['lr']
-            writer.add_scalar('LR/ReduceOnPlateau', lr, epoch)
+            run_writer.add_scalar('LR/ReduceOnPlateau', lr, epoch)
+            run_writer.add_scalar('SoftmaxTemp', tau, epoch)
+
+            if epoch % tau_epochs_before_update == 0:
+                tau *= tau_growth_factor
 
         if SAVE_MODEL:
             torch.save(model.state_dict(), MODEL_STATE_PATH)
@@ -401,14 +528,22 @@ def run_model():
         edge_labels = example_data.edge_labels
 
         z = model(x, edge_index, position, initial_nodes, edge_attr=edge_attr)
-        out_with_probs = model.decoder(z, edge_index, batch=data.batch, batch_size=BATCH_SIZE, sigmoid=True)
+        out_with_probs = model.decoder(z, edge_index, output_type='probs', as_one_hot=False)
 
         output_graphs = OutputGraphs(example_data, out_with_probs, edge_labels, threshold=example_threshold)
 
         if output_example_graph:
             output_graphs.plane_fig(example_plane, savefile=output_example_path)
+            output_graphs.plane_true_graph(example_plane, savefile=output_example_true_path)
+            output_graphs.plane_predicted_graph(example_plane, savefile=output_example_pred_path)
         if output_example_heatmap:
             output_graphs.plane_heatmap(example_plane, savefile=output_example_heatmap_path)
+        if output_example_overlapping_nodes:
+            output_graphs.overlapping_nodes(example_plane, savefile=output_example_overlapping_nodes_path)
+        if print_degree_list:
+            print(f"node degrees for plane {example_plane}: ", output_graphs.node_degree_lst(example_plane))
+        if print_max_degree:
+            print(f"Max node degree for plane {example_plane}: ", max(output_graphs.node_degree_lst(example_plane), key=lambda x : x[1]))
 
 
 
@@ -436,7 +571,7 @@ def run_model():
 
     # writer.add_figure("ROC/calibrated", calibrated_roc_fig, 1)
 
-    writer.close()
+    run_writer.close()
 
 
 if __name__ == "__main__":
