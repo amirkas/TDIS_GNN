@@ -70,15 +70,6 @@ for i, data in enumerate(data_list):
 
     output_graphs.get_purity_and_eff(purity_savefile=purity_file, eff_savefile=eff_file)
 
-        
-
-    
-
-    
-    
-        
-
-
         # output_graphs.plane_fig(plane, savefile=all_graph_file)
         # output_graphs.plane_predicted_graph(plane, savefile=pred_graph_file)
         # output_graphs.plane_heatmap(plane, savefile=heatmap_graph_file)
