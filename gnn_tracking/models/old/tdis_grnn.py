@@ -11,6 +11,7 @@ from torch_geometric.utils import to_dense_adj, dense_to_sparse, to_dense_batch
 from gnn_tracking.attention.equivariant_gat import EquivariantGAT
 from gnn_tracking.conv.subgraph_conv import SubgraphGRNN
 from gnn_tracking.activation.track_segmentation import GumbelEdgeRemover
+from gnn_tracking.encoding.edge_decoder import TrackDecoder
 
 if typing.TYPE_CHECKING:
     from typing import overload
@@ -91,6 +92,7 @@ class TdisGRNN(torch.nn.Module):
             self.grnn_layers.append(curr_grnn)
 
         self.layer_norm = LayerNorm(out_state_dim, mode='node')
+        self.edge_decoder = TrackDecoder()
         self.segmentation = GumbelEdgeRemover()
 
         self.edge_classifier = InnerProductDecoder()
@@ -117,21 +119,33 @@ class TdisGRNN(torch.nn.Module):
             x = self.grnn_layers[i](x, edge_index, pos, initial_nodes, batch_size, edge_attr=edge_attr)
         return x
     
-    def decoder(
-            self,
-            z : Tensor,
-            edge_index : Tensor,
-            segment_to_tracks : bool = True, 
-            output_type : Literal['probs', 'logits'] = 'probs',
-            batch : OptTensor = None,
-            as_one_hot : bool = False,
-            temperature : Union[float, int] = 1,
-            # topk : Optional[Union[Literal['all', 'one'], int]] = 'one',
-            max_num_nodes : Optional[int] = None,
-            batch_size : Optional[int] = None,
-            ):
-        z = self.layer_norm(z)
-        z_prime = self.edge_classifier(z, edge_index, sigmoid=False)
+    # def decoder(
+    #         self,
+    #         z : Tensor,
+    #         edge_index : Tensor,
+    #         segment_to_tracks : bool = True, 
+    #         output_type : Literal['probs', 'logits'] = 'probs',
+    #         batch : OptTensor = None,
+    #         as_one_hot : bool = False,
+    #         temperature : Union[float, int] = 1,
+    #         max_num_nodes : Optional[int] = None,
+    #         batch_size : Optional[int] = None,
+    #         ):
+        
+    #     # z = self.layer_norm(z)
+    #     z_prime = self.edge_classifier(z, edge_index, sigmoid=False)
+
+    #     return self.edge_decoder(
+    #         z_prime,
+    #         edge_index,
+    #         temperature=temperature,
+    #         output_type=output_type,
+    #         hard=as_one_hot,
+    #         batch=batch,
+    #         max_num_nodes=max_num_nodes,
+    #         batch_size=batch_size
+    #     )
+
 
         if not segment_to_tracks:
             if output_type == 'probs':

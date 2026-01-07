@@ -1,10 +1,14 @@
+import copy
 from typing import Union
+
 
 import torch
 import torch.nn.functional as F
 
 from torch import Tensor
 from torch_geometric import EdgeIndex
+from torch_geometric.nn.pool import EdgePooling
+from torch_geometric.utils import degree
 
 class HardEdgeRemover(torch.autograd.Function):
 
@@ -22,8 +26,6 @@ class HardEdgeRemover(torch.autograd.Function):
         Returns:
             Tensor: Filtered adjacency matrix of the same shape as A.
         """
-
-
 
         batched = A.dim() > 2
         zero_adj = torch.zeros_like(A)
@@ -109,67 +111,35 @@ class GumbelEdgeRemover(torch.nn.Module):
 
         super().__init__()
 
-    def forward(self, A, tau = 1, hard : bool = False, as_probs : bool = True):
+    def forward(self, A, tau = 1, hard : bool = False, as_probs : bool = True, reverse_direction : bool = False):
 
         if A.dim() == 2:
             A = A.unsqueeze(0)
 
-        incoming_mask = F.gumbel_softmax(A, tau=tau, hard=hard, dim=1)
-        A_temp = A * incoming_mask
+        if reverse_direction:
 
-        outgoing_mask = F.gumbel_softmax(A_temp, tau=tau, hard=hard, dim=2)
-        if as_probs:
-            A_out = outgoing_mask
+            outgoing_mask = F.gumbel_softmax(A, tau=tau, hard=hard, dim=2)
+            A_temp = A * outgoing_mask
+
+            incoming_mask = F.gumbel_softmax(A_temp, tau=tau, hard=hard, dim=1)
+            mask = incoming_mask
+
         else:
-            A_out = A * outgoing_mask
+            
+            incoming_mask = F.gumbel_softmax(A, tau=tau, hard=hard, dim=1)
+            A_temp = A * incoming_mask
+
+            outgoing_mask = F.gumbel_softmax(A_temp, tau=tau, hard=hard, dim=2)
+            mask = outgoing_mask
+
+        if as_probs:
+            A_out = mask
+        else:
+            A_out = A * mask
 
         return A_out
+    
  
-    # @staticmethod
-    # def backward(ctx, grad_output):
-    #     """
-    #     Computes the backward pass
-
-    #     Args:
-    #         grad_output (torch.Tensor): Gradient of the loss with respect to the output of this activation layer
-
-    #     Returns:
-    #         torch.Tensor: Gradient of the loss with respect to the input of this activation layer
-    #     """
-    #     soft_in, soft_out, adj = ctx.saved_tensors
-    #     tau = ctx.tau
-
-    #     grad_adj_out = grad_output * soft_out
-    #     grad_adj_in = grad_adj_out * soft_in
-
-    #     grad_from_in = grad_output * (soft_in * soft_out)
-
-    #     grad_adj = grad_adj_in + grad_from_in
-    #     return grad_adj, None
-    
-    # @staticmethod
-    # def backward(ctx, grad_output: Tensor):
-    #     soft_in, soft_out, A = ctx.saved_tensors
-    #     tau = ctx.tau
-
-    #     # Gradient wrt A from outgoing softmax
-    #     grad_A_out = grad_output * soft_out
-    #     grad_soft_out = grad_output * A
-
-    #     # Softmax backward pass for outgoing
-    #     grad_A_in_from_out = grad_soft_out * tau * (soft_out - (soft_out * grad_soft_out.sum(dim=2, keepdim=True)))
-
-    #     # Gradient wrt A from incoming softmax
-    #     grad_A_in = grad_A_out + grad_A_in_from_out
-    #     grad_soft_in = grad_A_in * A
-
-    #     # Softmax backward pass for incoming
-    #     grad_A = grad_A_in * soft_in * tau
-    #     grad_A -= tau * (soft_in * grad_A_in.sum(dim=1, keepdim=True))
-
-    #     return grad_A, None  # None for tau (no grad)
-
-    
 class TrackSegmentation(torch.nn.Module):
 
     def __init__(self):
@@ -193,4 +163,7 @@ class TrackSegmentation(torch.nn.Module):
             return HardEdgeRemover.apply(A)
         else:
             return self.soft_remover(A, temperature)
+        
+
+
         

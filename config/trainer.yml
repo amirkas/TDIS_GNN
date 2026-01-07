@@ -1,0 +1,18 @@
+max_epochs: 800
+devices: 2
+accelerator: 'gpu'
+enable_progress_bar: True
+enable_model_summary: True
+callbacks:
+  class_path: gnn_tracking.lightning.module_v2.AnnealTemperature
+log_every_n_steps: 80
+detect_anomaly: False
+default_root_dir: /global/cfs/cdirs/m3763/amir/workspace/GNN/TDIS/gnn
+strategy: ddp_find_unused_parameters_true
+logger:
+  class_path: lightning.pytorch.loggers.TensorBoardLogger
+  init_args:
+    save_dir: "model_logs" # Saves logs in the current directory
+    name: "tensorboard_logger"
+    default_hp_metric: False
+

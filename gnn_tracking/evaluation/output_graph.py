@@ -1,12 +1,13 @@
-
-
 from typing import Dict, Set, Optional
+from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
 import networkx as nx
 import numpy as np
 from torch import Tensor
 from torch_geometric.data import Data
+from sklearn.metrics import precision_recall_curve
 
 
 def graph_intersection(G : nx.Graph, H : nx.Graph) -> nx.Graph:
@@ -24,10 +25,8 @@ class OutputGraphs:
     graph_dict : Dict[int, nx.DiGraph]
     threshold : float
 
-    def __init__(self, data : Data, pred_labels : Tensor, truth_labels : Tensor, threshold : float = 0.5):
+    def __init__(self, data : Data, pred_labels : Optional[Tensor]=None, truth_labels : Optional[Tensor]=None, threshold : float = 0.5):
 
-
-        # print("pred labels: ", pred_labels)
         assert 0 <= threshold <= 1
         self.threshold = threshold
         self.graph_dict : Dict[int, nx.DiGraph]= dict()
@@ -39,9 +38,19 @@ class OutputGraphs:
             } for p in range(0, 10)
         }
 
-        self.pred_labels_arr = pred_labels.cpu().detach().numpy().astype(float)
-        self.truth_labels_arr = truth_labels.cpu().detach().numpy().astype(int)
-        
+        if pred_labels is None:
+            assert hasattr(data, 'predictions')
+            assert isinstance(data.predictions, Tensor)
+            self.pred_labels_arr = data.predictions.cpu().detach().view(-1).numpy().astype(float)
+        else:
+            self.pred_labels_arr = pred_labels.cpu().detach().view(-1).numpy().astype(float)
+
+        if truth_labels is None:
+            assert hasattr(data, 'edge_labels')
+            assert isinstance(data.edge_labels, Tensor)
+            self.truth_labels_arr = data.edge_labels.cpu().detach().view(-1).numpy().astype(int)
+        else:
+            self.truth_labels_arr = truth_labels.cpu().detach().view(-1).numpy().astype(int)
 
         self.complete_graph = nx.DiGraph()
         assert isinstance(data.num_nodes, int)
@@ -52,23 +61,33 @@ class OutputGraphs:
             u = int(u.item())
             v = int(v.item())
 
+            u_track_num = data.track_number[u].item()
+            u_pos = (data.pos_x[u].item(), data.pos_y[u].item(), data.pos_z[u].item())
+            u_pos_2d = (data.pos_x[u].item(), data.pos_y[u].item())
+            u_coord = (data.pos_ring[u].item(), data.pos_pad[u].item(), data.pos_plane[u].item())
+
+            v_track_num = data.track_number[v].item()
+            v_pos = (data.pos_x[v].item(), data.pos_y[v].item(), data.pos_z[v].item())
+            v_pos_2d = (data.pos_x[v].item(), data.pos_y[v].item())
+            v_coord = (data.pos_ring[v].item(), data.pos_pad[v].item(), data.pos_plane[v].item())
             u_plane = data.pos_plane[u].item()
             v_plane = data.pos_plane[v].item()
+
 
             pred_label = self.pred_labels_arr[i]
             truth_label = self.truth_labels_arr[i]
 
             u_node_attr = {
-                'euclidian_pos' : (data.pos_x[u].item(), data.pos_y[u].item(), data.pos_z[u].item()),
-                'coord_pos' : (data.pos_ring[u].item(), data.pos_pad[u].item(), data.pos_plane[u].item()),
-                'two_dim_pos' : (data.pos_x[u].item(), data.pos_y[u].item()),
-                'track_number' : data.track_number[u].item()
+                'euclidian_pos' : u_pos,
+                'coord_pos' : u_coord,
+                'two_dim_pos' : u_pos_2d,
+                'track_number' : u_track_num
             }
             v_node_attr = {
-                'euclidian_pos' : (data.pos_x[v].item(), data.pos_y[v].item(), data.pos_z[v].item()),
-                'coord_pos' : (data.pos_ring[v].item(), data.pos_pad[v].item(), data.pos_plane[v].item()),
-                'two_dim_pos' : (data.pos_x[v].item(), data.pos_y[v].item()),
-                'track_number' : data.track_number[v].item()
+                'euclidian_pos' : v_pos,
+                'coord_pos' : v_coord,
+                'two_dim_pos' : v_pos_2d,
+                'track_number' : v_track_num
             }
             edge_attr = {'weight' : pred_label, 'true' : truth_label}
             
@@ -105,12 +124,12 @@ class OutputGraphs:
         plane_pred_pos = nx.get_node_attributes(plane_pred_graph, 'two_dim_pos')
         plane_overlap_pos = nx.get_node_attributes(plane_overlap_graph, 'two_dim_pos')
 
-        nx.draw_networkx_edges(plane_true_graph, plane_true_pos, ax=ax, edge_color='blue', label='True-Only Edges', arrowstyle='-')
-        nx.draw_networkx_edges(plane_pred_graph, plane_pred_pos, ax=ax, edge_color='red', label='Predicted-Only Edges', arrowstyle='-')
-        nx.draw_networkx_edges(plane_overlap_graph, plane_overlap_pos, ax=ax, edge_color='green', label='True + Predicted Edges', arrowstyle='-')
+        nx.draw_networkx_edges(plane_true_graph, plane_true_pos, ax=ax, edge_color="#377eb8", label='True-Only Edges', arrowstyle='-')
+        nx.draw_networkx_edges(plane_pred_graph, plane_pred_pos, ax=ax, edge_color="#e41a1c", label='Predicted-Only Edges', arrowstyle='-')
+        nx.draw_networkx_edges(plane_overlap_graph, plane_overlap_pos, ax=ax, edge_color="#4daf4a", label='True + Predicted Edges', arrowstyle='-')
 
-        plt.title(f'True and Predicted edges for plane {plane} with threshold={self.threshold}')
-        plt.legend()
+        ax.set_title(f'True and Predicted edges for plane {plane} with threshold={self.threshold}')
+        fig.legend(bbox_to_anchor=(1, 0.87),  fontsize=10)
 
         if savefile is not None:
 
@@ -131,8 +150,8 @@ class OutputGraphs:
 
         nx.draw_networkx_edges(plane_true_graph, plane_true_pos, ax=ax, edge_color='black', label='True-Only Edges', arrowstyle='-')
 
-        plt.title(f'True edges for plane {plane} with threshold={self.threshold}')
-        plt.legend()
+        ax.set_title(f'True edges for plane {plane} with threshold={self.threshold}')
+        fig.legend(bbox_to_anchor=(1, 0.87),  fontsize=10)
 
         if savefile is not None:
 
@@ -148,12 +167,12 @@ class OutputGraphs:
         plane_pred_pos = nx.get_node_attributes(plane_pred_graph, 'two_dim_pos')
 
         fig, ax = plt.subplots()
-        fig.set_dpi(300)
+        # fig.set_dpi(300)
 
         nx.draw_networkx_edges(plane_pred_graph, plane_pred_pos, ax=ax, edge_color='black', label='Predicted-Only Edges', arrowstyle='-')
 
-        plt.title(f'Predicted edges for plane {plane} with threshold={self.threshold}')
-        plt.legend()
+        ax.set_title(f'Predicted edges for plane {plane} with threshold={self.threshold}')
+        fig.legend(bbox_to_anchor=(1, 0.12),  fontsize=10)
 
         if savefile is not None:
 
@@ -176,6 +195,7 @@ class OutputGraphs:
         nx.draw_networkx_nodes(plane_graph, positions, ax=ax, node_size=5, alpha=0.5)
 
         if savefile is not None:
+
             plt.savefig(savefile)
 
         plt.close()
@@ -198,7 +218,7 @@ class OutputGraphs:
 
         nx.draw_networkx_edges(plane_graph, positions, ax=ax, edge_color=pred_edge_colors, edge_cmap=cmap, edge_vmin=min(pred_edge_colors), edge_vmax=max(pred_edge_colors))
 
-        plt.title(f'Predicted edges heatmap for plane {plane}')
+        ax.set_title(f'Predicted edges heatmap for plane {plane}')
         sm = plt.cm.ScalarMappable(cmap=cmap)
         sm.set_array(pred_edge_colors)
         plt.colorbar(sm, ax=ax, label='Predicted Edge weight')
@@ -212,7 +232,9 @@ class OutputGraphs:
 
         return fig
     
-    def get_purity_and_eff(self, threshold : float = 0.5):
+    def get_purity_and_eff(self, threshold : float = 0.5, purity_savefile : Optional[str] = None, eff_savefile : Optional[str] = None):
+
+        #TODO: Reevaluate purity + efficiency calculation methods
 
         predicted_edges = [(u, v) for (u, v, e_data) in self.complete_graph.edges(data=True) if e_data['weight'] >= threshold]
         true_edges = [(u, v) for (u, v, e_data) in self.complete_graph.edges(data=True) if e_data['true'] == 1]
@@ -229,40 +251,77 @@ class OutputGraphs:
             true_track_dict[track_num] = true_subgraph
 
         pred_purities = []
-        efficiencies = []
+        pred_track_nums = set([])
+
 
         for pred_nodes in predicted_track_node_sets:
 
             pred_subgraph = nx.subgraph(predicted_subgraph, pred_nodes)
             track_nums = np.array([t for t in nx.get_node_attributes(pred_subgraph, 'track_number').values()])
 
-            vals, counts = np.unique(track_nums)
+            vals, counts = np.unique(track_nums, return_counts=True)
             pred_purities.append(max(counts) / len(track_nums))
 
             max_cnt_idx = np.argmax(counts)
             assigned_track_num = vals[max_cnt_idx]
+            pred_track_nums.add(assigned_track_num)
 
-            true_track_subgraph = true_track_dict[assigned_track_num]
-            efficiencies.append(max(counts) / len(list(true_track_subgraph.nodes())))
+        efficiency = len(pred_track_nums) / len(list(true_track_dict.keys()))
 
         fig_purity, ax_purity = plt.subplots()
         fig_purity.set_dpi(300)
         ax_purity.set_title(f'Purity at threshold = {threshold}')
         ax_purity.set_xlabel('Purity')
         ax_purity.set_ylabel('Counts')
-        ax_purity.hist(pred_purities, bins=20)
+        ax_purity.hist(pred_purities, bins=100, density=True)
 
+        if purity_savefile is not None:
+
+            plt.savefig(purity_savefile)
+
+        plt.show()
+        plt.close()
 
         fig_eff, ax_eff = plt.subplots()
         fig_eff.set_dpi(300)
         ax_eff.set_title(f'Efficiency at threshold = {threshold}')
         ax_eff.set_xlabel('Efficiency')
         ax_eff.set_ylabel('Counts')
-        ax_eff.hist(efficiencies, bins=20)
+        ax_eff.hist([efficiency], bins=50, label=f'efficiency={efficiency:3f}')
+        fig_eff.legend()
+
+        if eff_savefile is not None:
+            plt.savefig(eff_savefile)
 
         plt.close()
 
         return fig_purity, fig_eff
+    
+    def plot_eff_and_purity_vs_thresh(self, savefile : Optional[str] = None):
+
+        truth_labels_arr = self.truth_labels_arr
+        pred_labels_arr = self.pred_labels_arr
+
+        precision, recall, thresholds = precision_recall_curve(truth_labels_arr, pred_labels_arr)
+
+        fig, ax = plt.subplots()
+
+        ax.plot(thresholds, precision[:-1], label='purity', lw=2)
+        ax.plot(thresholds, recall[:-1], label='efficiency', lw=2)
+        ax.set_xlabel('Cut on model score', fontsize=15)
+        fig.legend(bbox_to_anchor=(1, 0.87),  fontsize=15)
+        ax.grid()
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+
+        if savefile is not None:
+            plt.savefig(savefile)
+
+        plt.close()
+
+        return fig
+        
+ 
 
     def node_degree_lst(self, plane : int):
 

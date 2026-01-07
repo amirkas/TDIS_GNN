@@ -66,33 +66,6 @@ class SubgraphGRNN(torch.nn.Module):
 
         self.node_encoder : MLP = MLP(mlp_dims, act=None, norm='layer_norm', bias=False)
  
-        # self.sub_layers = torch.nn.ModuleList()
-        # first_layer = EquivariantGAT(
-        #     in_state_dim,
-        #     out_state_dim,
-        #     equivariant_edge_dim,
-        #     # edge_attr_dim=edge_attr_dim,
-        #     hidden_state_mlp_dims=hidden_state_mlp_dims,
-        #     negative_slope=0,
-        #     dropout=dropout,
-        #     bias=bias,
-        #     residual=residual
-        # )
-        # self.sub_layers.append(first_layer)
-        # for i in range(1, num_subgraphs):
-
-        #     layer = EquivariantGAT(
-        #         out_state_dim,
-        #         out_state_dim,
-        #         equivariant_edge_dim,
-        #         # edge_attr_dim=edge_attr_dim,
-        #         hidden_state_mlp_dims=hidden_state_mlp_dims,
-        #         negative_slope=0,
-        #         dropout=dropout,
-        #         bias=bias,
-        #         residual=residual
-        #     )
-        #     self.sub_layers.append(layer)
 
         self.input_state_W = Linear(out_state_dim, out_state_dim, bias=False, weight_initializer='glorot')
         self.input_hidden_W = Linear(out_state_dim, out_state_dim, bias=True, weight_initializer='glorot')
@@ -117,7 +90,6 @@ class SubgraphGRNN(torch.nn.Module):
             l.reset_parameters()
 
         self.node_encoder.reset_parameters()
-        # glorot(self.node_encoder)
         
         self.input_state_W.reset_parameters()
         self.input_hidden_W.reset_parameters()
@@ -131,8 +103,6 @@ class SubgraphGRNN(torch.nn.Module):
         self.input_gate_layer_norm.reset_parameters()
         self.forget_gate_layer_norm.reset_parameters()
         self.output_gate_layer_norm.reset_parameters()
-        
-        # torch.nn.init.constant_(self.forget_hidden_W.bias, 1.0)
         
     def forward(
             self,
@@ -151,16 +121,9 @@ class SubgraphGRNN(torch.nn.Module):
             src_n = torch.Tensor(src_n).int()
         num_nodes = int(x.shape[0])
         
-        # h_prev = torch.zeros((num_nodes, self.out_state_dim), requires_grad=True)
         h_prev = self.node_encoder(x)
         c_prev = torch.zeros_like(h_prev, requires_grad=True)
 
-        # TODO: Switch from performing node encoding in equivariant conv to subgraph conv
-        # TODO: Use 1-hop subgraph helper function from PyG
-
-        residuals = []
-
-        # residuals.append(h_prev)
 
         for i in range(self.num_subgraphs):
 
@@ -172,8 +135,6 @@ class SubgraphGRNN(torch.nn.Module):
                 flow='source_to_target',
                 directed=True
             )
-            # print("sub edge index shape: ", sub_edge_index.shape)
-            # print("source nodes shape: ", src_n.shape)
 
             dst_n = torch.unique(edge_index[1, src_n])
             sub_edge_attr = None

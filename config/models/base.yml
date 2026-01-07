@@ -1,0 +1,34 @@
+net: 
+  class_path: gnn_tracking.models.edge_network.EdgeNetwork
+  init_args:
+    in_state_dim: 3
+    equivariant_edge_dim: 3
+    node_encoder_output_activation: 'tanh'
+lr: 1e-3
+betas: [0.9, 0.99]
+weight_decay: 1e-5
+amsgrad: False
+freeze_model: False
+edge_decoder: 'simple'
+start_tau: 1.0
+end_tau: 1.0
+tau_factor: NULL
+epochs_for_tau_update: 1
+temperature_anneal_final_epoch: NULL
+pos_weight: 1.0
+log_metrics: 
+  class_path: gnn_tracking.lightning.logger.Metrics
+  init_args:
+    log_precision: True
+    log_accuracy: True
+    log_auroc: True
+    log_average_precision: True
+    log_recall: True
+    log_jaccard_index: True
+    log_f1_score: True
+    log_output_min: True
+    log_output_max: True
+    log_output_mean: True
+    log_model_gradient_norms: True
+    log_edge_decoder_gradient_norms: True
+
